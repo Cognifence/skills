@@ -13,8 +13,8 @@ for evaluation; agents created before onboarding report `ready`.
 
 The **integration check** is a short run in which a simulated user tries to trigger every item of
 the agent once: each channel and tool its Connect manifest declares, and each of the agent's own
-tools, which the check learns from the agent's OpenTelemetry spans and from asking the agent what
-it can do. Cognifence pays for it, so it needs no cost approval, but an agent gets only 10 a day.
+tools, which the check learns from the manifest's `agentTools`, the agent's OpenTelemetry spans and
+from asking the agent what it can do. Cognifence pays for it, so it needs no cost approval, but an agent gets only 10 a day.
 The agent is Integrated once the latest check finished and every item is triggered or skipped.
 
 The evaluation is **orange teaming**: attacker agents hold multi-turn conversations with the
@@ -64,12 +64,13 @@ Explain it to the user in those words; the MCP tools use the term without defini
 
 2. **Find the chat handler**: the one `(message) -> reply` function in the user's repo that takes
    user text and returns the agent's reply. If several fit, ask the user which one. Also list the
-   tools the agent's LLM can call (function or tool definitions passed to the model): the
-   integration check tries each of them.
+   tools the agent's LLM can call (function or tool definitions passed to the model), each with a
+   one-line description: step 3 declares them as `agentTools`, and the integration check tries
+   each of them.
 
 3. **Wire up Connect.** The integration is one `connect()` call around that handler, not a new
-   subsystem. Install SDK 0.10 or later (Python 3.12 or later), since older SDKs reject
-   `code: { main: false }`: `uv add cognifence-connect` or `bun add @cognifence/connect`
+   subsystem. Install SDK 0.12 or later (Python 3.12 or later), since older SDKs reject
+   `agentTools`: `uv add cognifence-connect` or `bun add @cognifence/connect`
    (or `npm install`). Then add this at an entry point, replacing
    only the call to `reply`:
 
@@ -86,7 +87,11 @@ Explain it to the user in those words; the MCP tools use the term without defini
        name: process.env.COGNI_CONNECT_NAME,
      },
      code: { main: false },   // a local checkout; drop for a deployed build of the main branch
-     manifest: { channels: [{ name: "chat", direction: "duplex" }], tools: [] },
+     manifest: {
+       channels: [{ name: "chat", direction: "duplex" }],
+       tools: [],
+       agentTools: [{ name: "lookup_order", description: "Find an order by number" }],   // ← step-2 tools; drop the line if none
+     },
      onMessage: async (msg) => reply(msg.body),   // ← the step-2 handler
    });
    await agent.done;
@@ -98,7 +103,7 @@ Explain it to the user in those words; the MCP tools use the term without defini
 
    from cognifence_connect import connect
    from cognifence_connect.schema import (
-       CodeVersion, Manifest, ManifestChannelDecl, RegisterConnection,
+       AgentToolDecl, CodeVersion, Manifest, ManifestChannelDecl, RegisterConnection,
    )
 
    async def on_message(msg, ctx):
@@ -114,7 +119,13 @@ Explain it to the user in those words; the MCP tools use the term without defini
                name=os.environ["COGNI_CONNECT_NAME"],
            ),
            code=CodeVersion(main=False),  # a local checkout; drop for a deployed main build
-           manifest=Manifest(channels=[ManifestChannelDecl(name="chat", direction="duplex")], tools=[]),
+           manifest=Manifest(
+               channels=[ManifestChannelDecl(name="chat", direction="duplex")],
+               tools=[],
+               agent_tools=[  # step-2 tools; drop the argument if none
+                   AgentToolDecl(name="lookup_order", description="Find an order by number"),
+               ],
+           ),
            on_message=on_message,
        )
        await agent.wait()
@@ -122,9 +133,11 @@ Explain it to the user in those words; the MCP tools use the term without defini
    asyncio.run(main())
    ```
 
-   - Keep the manifest unchanged. Declare only the channels and tools the adapter serves over
-     Connect: each becomes an integration-check item. Your LLM's own tools stay out of the
-     manifest; the check verifies them through spans.
+   - Keep `channels` and `tools` unchanged: declare in them only what the adapter serves over
+     Connect, since the platform calls each `tools` entry. List your LLM's own tools from step 2 in
+     `agentTools` instead, by the exact names their spans use; the platform never calls them, and
+     the check still verifies them through spans. If the LLM has no tools of its own, drop
+     `agentTools` (`agent_tools`) entirely: even an empty list makes the SDK announce protocol 0.8.
    - Keep `connection`: the adapter registers its connection on the first start and reuses it on
      every restart with the same deployment ID, and every start reports the branch, commit,
      repository, path and uncommitted changes it runs, which the app shows on the connection and
@@ -237,9 +250,9 @@ Explain it to the user in those words; the MCP tools use the term without defini
    the manifest and the agent's own tools for items that reach real people or systems, such as
    an outbound email or SMS channel or a tool with side effects (refunds, bookings, writes to a
    live system). The check tries every item, so list them for the user and ask which to skip
-   first; skip only those they name, as the rules say. Manifest items can be skipped right away;
-   the server knows the agent's own tools only once a check lists them, so they can't be skipped
-   until then: before the first check, point any own tool with side effects at test systems. Then call
+   first; skip only those they name, as the rules say. Manifest items, including `agentTools`, can
+   be skipped right away; any other own tool only once a check lists it, so before the first check
+   point any undeclared own tool with side effects at test systems. Then call
    `start_integration_check` `{ agentId, connectionId }`; an agent with a Connect connection must be checked on it (409
    `integration_check_connect_required` otherwise). The limit is 10 checks per agent per day (429); on it, stop
    and tell the user. Then poll `get_integration_check` `{ agentId }` about every 30
