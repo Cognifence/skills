@@ -14,6 +14,10 @@ import { connect, SupersededError } from '@cognifence/connect';
  *
  * Replace the body with a call to your agent, such as
  * `return await myAgent.reply(message, { signal });`. Pass `signal` on so a cancelled turn stops.
+ *
+ * @param {string} message
+ * @param {AbortSignal} signal
+ * @returns {Promise<string>}
  */
 async function reply(message, signal) {
   return `echo: ${message}`;
@@ -32,11 +36,6 @@ if (!url || !token || !deploymentId || !name) {
   process.exit(1);
 }
 
-const manifest = {
-  channels: [{ name: 'chat', direction: 'duplex' }],
-  tools: [],
-};
-
 let agent;
 try {
   agent = await connect({
@@ -46,11 +45,14 @@ try {
     connection: { mode: 'register', deploymentId, name },
     // For a local checkout, keep its evaluations out of main-line history:
     // code: { main: false },
-    manifest,
+    manifest: {
+      channels: [{ name: 'chat', direction: 'duplex' }],
+      tools: [],
+    },
     onMessage: async (message, context) => reply(message.body, context.signal),
   });
 } catch (err) {
-  console.error(`[connect] connect failed: ${err.message}`);
+  console.error(`[connect] connect failed: ${err}`);
   process.exit(1);
 }
 
@@ -68,6 +70,6 @@ try {
     process.exit(0);
   }
   // Refused, such as for a revoked key or an oversized manifest; redialing won't help.
-  console.error(`[connect] terminal error: ${err.message}`);
+  console.error(`[connect] terminal error: ${err}`);
   process.exit(1);
 }

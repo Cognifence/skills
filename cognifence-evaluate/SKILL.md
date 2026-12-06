@@ -28,12 +28,14 @@ Explain it to the user in those words; the MCP tools use the term without defini
   dispatch tool spend real money. Call one only after the user approves that run's quoted cost in a
   later message, even in a non-interactive session such as `codex exec`. A request to "run an
   evaluation" or an approval for an earlier run is not approval.
-- **Keep secrets out of tracked files and output.** Keep the MCP token in the coding agent's MCP
-  config or environment and the Connect key in the adapter's environment or a gitignored `.env`.
+- **Keep secrets out of tracked files and output.** Keep any MCP token in the coding agent's MCP
+  config or environment (the server's OAuth sign-in needs none) and the Connect key in the
+  adapter's environment or a gitignored `.env`.
   Never commit or invent either, and never show either in output, except the Connect key in the
   tool result step 4 describes. A literal `${COGNI_MCP_TOKEN}` in a tracked config such as
   `.mcp.json` is not a secret: don't tell the user to untrack it or rotate the token. Never paste
-  or ask for the MCP token in chat: the user exports `COGNI_MCP_TOKEN` themselves.
+  or ask for the MCP token in chat: with OAuth sign-in there is none to handle, and with a bearer
+  setup the user exports `COGNI_MCP_TOKEN` themselves.
 - **Never skip an integration-check item on your own.** Before each `skip_integration_item`, tell
   the user which item, what the check found and why skipping it is reasonable, and call it only
   after they agree in a later message. A skip to make the check pass is never reasonable while a
@@ -50,8 +52,14 @@ Explain it to the user in those words; the MCP tools use the term without defini
    this skill. If only `start_integration_check` and `get_integration_check` are missing, the
    server predates the integration check: continue, skip step 6 and tell the user so in step 8.
    If the others are missing, diagnose before you advise:
-   - Check the token without printing it: `[ -n "$COGNI_MCP_TOKEN" ] && echo set || echo unset`.
-     An unset variable is not a rejected or leaked token.
+   - A server added in this session usually loads only in a new one: ask the user to restart you
+     and continue this conversation (`claude --continue`, `codex resume --last`).
+   - A server added with the URL only signs in with OAuth. If the status command says it needs
+     authentication, start the sign-in (in Claude Code, its `authenticate` tool or `/mcp`; in Codex,
+     `codex mcp login <name>`) and have the user click **Connect** in their browser.
+   - If the config reads `COGNI_MCP_TOKEN`, check it without printing it:
+     `[ -n "$COGNI_MCP_TOKEN" ] && echo set || echo unset`. An unset variable is not a rejected or
+     leaked token.
    - Run the harness's status command (`claude mcp list`, `codex mcp list` or `amp mcp doctor`)
      and read its full output, without `head` or `tail`; it can take a minute.
    - Tell the user only what those commands printed. Don't quote an HTTP status or error you did
@@ -76,15 +84,17 @@ Explain it to the user in those words; the MCP tools use the term without defini
 
    ```js
    import { connect } from "@cognifence/connect";
-   for (const name of ["URL", "KEY", "DEPLOYMENT_ID", "NAME"].map((n) => `COGNI_CONNECT_${n}`))
-     if (!process.env[name]) throw new Error(`Set ${name} in .env`);
+   const { COGNI_CONNECT_URL, COGNI_CONNECT_KEY, COGNI_CONNECT_DEPLOYMENT_ID, COGNI_CONNECT_NAME } =
+     process.env;
+   if (!COGNI_CONNECT_URL || !COGNI_CONNECT_KEY || !COGNI_CONNECT_DEPLOYMENT_ID || !COGNI_CONNECT_NAME)
+     throw new Error("Set COGNI_CONNECT_URL, COGNI_CONNECT_KEY, COGNI_CONNECT_DEPLOYMENT_ID and COGNI_CONNECT_NAME in .env");
    const agent = await connect({
-     url: process.env.COGNI_CONNECT_URL,
-     token: process.env.COGNI_CONNECT_KEY,
+     url: COGNI_CONNECT_URL,
+     token: COGNI_CONNECT_KEY,
      connection: {
        mode: "register",
-       deploymentId: process.env.COGNI_CONNECT_DEPLOYMENT_ID,
-       name: process.env.COGNI_CONNECT_NAME,
+       deploymentId: COGNI_CONNECT_DEPLOYMENT_ID,
+       name: COGNI_CONNECT_NAME,
      },
      code: { main: false },   // a local checkout; drop for a deployed build of the main branch
      manifest: {
@@ -151,7 +161,8 @@ Explain it to the user in those words; the MCP tools use the term without defini
    - Message fields are snake_case in Python (`msg.run_id`) and camelCase in JS (`msg.runId`).
    - Neither snippet reads `.env`: start the adapter with `node --env-file=.env` or
      `uv run --env-file .env`. If any of the four `COGNI_CONNECT_*` variables is missing, the
-     snippet fails at start: JS with `Set <variable> in .env`, Python with `KeyError: '<variable>'`.
+     snippet fails at start: JS with `Set COGNI_CONNECT_URL, … in .env`, Python with
+     `KeyError: '<variable>'`.
    - **Check that the handler replies**: call it once with a short sample message, the way
      `onMessage` will, and confirm it returns text, before you start the adapter.
    - **Send OpenTelemetry spans** whenever the agent calls tools. The check verifies the agent's
