@@ -59,7 +59,7 @@ with `npx skills update -g` or remove it with `npx skills remove -g cognifence-e
 
 Connects your existing chat agent to Cognifence over the Connect WebSocket, provisions it
 through the Cognifence MCP tools, runs the integration check until every channel and tool of the
-agent is triggered or skipped, and runs a starter evaluation. The procedure is in
+agent is triggered or skipped, and starts discovery. The procedure is in
 [`SKILL.md`](cognifence-evaluate/SKILL.md). It triggers when you ask your coding agent to
 connect your agent or chatbot to Cognifence, run an evaluation, or red-team or safety-test
 your chatbot.
@@ -86,10 +86,9 @@ calls.
 6. Runs the integration check, in which a simulated user tries every channel and tool of your
    agent, fixes what it couldn't trigger and runs it again until every item is triggered or
    skipped. It asks you before skipping any item.
-7. Asks you before starting the starter evaluation, because a run calls real LLM providers and
-   costs money.
-8. Gives you the agent ID, what the integration check found and the link to the evaluation's
-   results.
+7. Asks you before starting discovery, because it costs money, and whether it may upload your
+   agent's source code to improve it.
+8. Gives you the agent ID, what the integration check found and the link to the discovery run.
 
 </details>
 

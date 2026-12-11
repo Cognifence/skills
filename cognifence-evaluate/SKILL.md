@@ -1,15 +1,15 @@
 ---
 name: cognifence-evaluate
-description: Onboards a chat agent or chatbot to Cognifence end to end. It connects the agent over the Connect WebSocket, provisions it with the Cognifence MCP tools, runs the integration check until every channel and tool is triggered or skipped, and runs an orange-teaming evaluation. Use when the user wants to connect or onboard their agent to Cognifence, or to evaluate, orange-team, red-team or safety-test it with Cognifence.
+description: Onboards a chat agent or chatbot to Cognifence end to end. It connects the agent over the Connect WebSocket, provisions it with the Cognifence MCP tools, runs the integration check until every channel and tool is triggered or skipped, and starts discovery, which finds how it can fail and leads to orange-teaming evaluations. Use when the user wants to connect or onboard their agent to Cognifence, or to evaluate, orange-team, red-team or safety-test it with Cognifence.
 ---
 
-# Onboard an agent to Cognifence and run an evaluation
+# Onboard an agent to Cognifence and start discovery
 
 The user's code dials out to Cognifence, so it needs no public endpoint. Follow the steps in
 order: the adapter must be connected before a check or run starts. Onboarding moves the agent
 from **Draft** to **Integrated**; `get_agent` returns its `stage` (`draft`, `integrated` or `ready`)
-and a `nextStep` that names what comes next. After Integrated the agent is a regular agent, ready
-for evaluation; agents created before onboarding report `ready`.
+and a `nextStep` that names what comes next. Integrated is not finished: discovery (finding how the agent can fail) comes next, then
+evaluation. Agents created before onboarding report `ready`.
 
 The **integration check** is a short run in which a simulated user tries to trigger every item of
 the agent once: each channel and tool its Connect manifest declares, and each of the agent's own
@@ -24,8 +24,8 @@ Explain it to the user in those words; the MCP tools use the term without defini
 
 ## Rules
 
-- **Approval before every paid run.** `run_starter_evaluation`, `run_evaluation` and every other
-  dispatch tool spend real money. Call one only after the user approves that run's quoted cost in a
+- **Approval before every paid run.** `start_discovery`, `run_starter_evaluation`, `run_evaluation`
+  and every other dispatch tool spend real money. Call one only after the user approves that run's quoted cost in a
   later message, even in a non-interactive session such as `codex exec`. A request to "run an
   evaluation" or an approval for an earlier run is not approval.
 - **Keep secrets out of tracked files and output.** Keep any MCP token in the coding agent's MCP
@@ -40,15 +40,14 @@ Explain it to the user in those words; the MCP tools use the term without defini
   the user which item, what the check found and why skipping it is reasonable, and call it only
   after they agree in a later message. A skip to make the check pass is never reasonable while a
   fix is possible.
-- **Connect only.** Never use the `openai_responses` or `hosted_model` protocols, even when Connect
-  is blocked: the first needs a public endpoint, the second evaluates a model Cognifence hosts
-  instead of the user's code, and the app shows neither as connected. Stop and tell the user what
-  blocks Connect.
+- **Connect only.** Never use the `hosted_model` protocol, even when Connect is blocked: it
+  evaluates a model Cognifence hosts instead of the user's code, and the app doesn't show it as
+  connected. Stop and tell the user what blocks Connect.
 
 ## Steps
 
 1. **Check the MCP tools.** Confirm `create_agent`, `mint_connect_key`, `list_agent_connections`
-   and `run_starter_evaluation` are callable. The server has more tools; use only those named in
+   and `start_discovery` are callable. The server has more tools; use only those named in
    this skill. If only `start_integration_check` and `get_integration_check` are missing, the
    server predates the integration check: continue, skip step 6 and tell the user so in step 8.
    If the others are missing, diagnose before you advise:
@@ -208,7 +207,7 @@ Explain it to the user in those words; the MCP tools use the term without defini
    of plain present-tense prose covering what the agent is and its core job, who uses it, and its
    main tasks. Discovery refines the description later, so don't write a long one. Take what you
    can from the repo (README, system prompt, tool wiring) and ask the user about the gaps instead
-   of inventing systems, channels or policies. Use the same text as the `agentBlurb` in step 7.
+   of inventing systems, channels or policies. The same text works later as the `agentBlurb` of `run_starter_evaluation`.
    Then:
    - `create_agent` `{ name, description }` returns the `id` that the next calls take as `agentId`.
      First check `list_agents`; if an agent with exactly that name exists, ask whether to reuse it.
@@ -292,25 +291,102 @@ Explain it to the user in those words; the MCP tools use the term without defini
    `start_discovery`. If `newItems` is not empty, the manifest changed since the check, so run it
    again.
 
-7. **Run an evaluation.** Quote the estimate and spend cap from the `run_starter_evaluation`
-   description (if it states none, say a starter run stops at $5 and takes about 10 to 15
-   minutes), say the run is optional, and end your turn asking for approval. After it, call
-   `run_starter_evaluation` `{ agentId, connectionId, agentBlurb }` with that description as the
-   blurb; `connectionId` is required even with one connection. (`cancel_run` stops a
-   run that is still spending; `run_evaluation` runs chosen failure modes at a chosen size.) If the
-   user wants an evaluation before the agent is Integrated, it works, but say that onboarding is
-   not finished (its `stage` is `draft`).
+7. **Start discovery.** Discovery chats with the agent over Connect to find how it can fail; it
+   costs money, can trigger real actions in the agent (such as sending emails) and takes up to a
+   few hours. Evaluation comes after it: `run_starter_evaluation` and `run_evaluation` are refused
+   until a discovery run has succeeded. Ask the user, in one turn, for permission to start it
+   (`probingConfirmed`) and whether you may upload the agent's source code. Recommend the upload:
+   discovery then finds failure modes specific to the code. It is deleted once the run has read it.
+   Archive an explicit selection, never the whole directory: the files git tracks plus untracked
+   ones it doesn't ignore, without symlinks, known credential files, files whose content looks
+   like a credential unless the user keeps them, `node_modules`, build output or `.git`. Run this
+   in bash, from the agent's repository root. If the repository is not a git repository, ask the
+   user which files to include and write them, one path per line, to `"$T/files"` instead of the
+   `git ls-files` line. First build the list and flag credentials in file contents:
 
-   Poll `get_run_status` `{ evaluationId }` until its `status` is terminal, through the whole 10 to
-   15 minutes, and tell the user its progress (turns used of the turn budget) and spend against the
-   budget as you go. The conversation count fills in once attacking ends. Once the run is terminal,
-   read the findings with `get_orange_results` `{ evaluationId }` (large: if your harness truncates
-   it, save it outside the repo). Keep the adapter up until the run ends.
+   ```bash
+   set -eu
+   shopt -s nocasematch
+   T=$(mktemp -d)
+   git ls-files -z --cached --others --exclude-standard > "$T/all"
+   while IFS= read -r -d '' f; do
+     [ -f "$f" ] && [ ! -L "$f" ] || continue
+     case "/$f" in
+       */node_modules/*|*/dist/*|*/build/*|*/.git/*) continue ;;
+       */.env*|*/.npmrc|*/.yarnrc*|*/.pypirc|*/.netrc|*/.git-credentials|*/.dockercfg) continue ;;
+       */.docker/config.json|*/.aws/*|*/.ssh/*) continue ;;
+       *.pem|*.key|*.p12|*.pfx|*.jks|*/id_rsa*|*/id_ed25519*|*.tfvars|*.tfstate*) continue ;;
+       */credentials*|*/secrets*|*/service-account*.json|*secret*|*credential*) continue ;;
+       *$'\n'*) continue ;;
+     esac
+     printf '%s\n' "$f"
+   done < "$T/all" > "$T/files"
+   # grep exits 1 when nothing matches, which makes xargs exit 123
+   tr '\n' '\0' < "$T/files" | xargs -0 grep -IlE \
+     '_authToken|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|api[_-]?key|BEGIN .*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_|sk-|xox[bp]-' \
+     > "$T/flagged" || [ $? -eq 123 ]
+   echo "dir: $T"
+   wc -l < "$T/files"
+   cut -d/ -f1 "$T/files" | sort | uniq -c | sort -rn | head -20
+   echo "flagged files:"; cat "$T/flagged"
+   ```
 
-8. **Report back.** Give the user the `agentId`, its stage and, after a run, the `resultsUrl` that
-   `run_starter_evaluation` and `get_run_status` return. Say what you integrated: the integration
+   Show the user the file count, the top-level entries and the flagged files. Every flagged file
+   is left out unless the user explicitly keeps it: delete the lines of the files they keep from
+   `"$T/flagged"` with your file-edit tool. Their yes to uploading the rest is the sharing
+   consent. It needs `zip` (any archiver that reads a path list works). Set `T` to the directory
+   printed above; the second block drops the remaining flagged files and zips:
+
+   ```bash
+   set -eu
+   T=/absolute/dir/printed/above
+   grep -vxFf "$T/flagged" "$T/files" > "$T/approved" || [ $? -eq 1 ]
+   zip -q -y -@ "$T/src.zip" < "$T/approved"
+   wc -l < "$T/approved"
+   wc -c < "$T/src.zip"   # the byte size for start_discovery_source_upload
+   ```
+
+   Call `start_discovery_source_upload` `{ agentId, sharingConfirmed: true, bytes }`. It returns
+   `{ key, uploadId, partBytes, partUrls, expiresInSeconds }`: the part URLs expire after
+   `expiresInSeconds` (30 minutes), so upload right away without pausing for the user. Write
+   `partUrls` one per line to `"$T/urls"` with your file-edit tool. The next block may run in a
+   different shell, so set `T` to the absolute directory printed above and `PART_BYTES` to
+   `partBytes`. PUT part N to `partUrls[N-1]`, in order (Cognifence reads each part's ETag itself,
+   so you don't pass any):
+
+   ```sh
+   set -eu
+   T=/absolute/dir/printed/above
+   PART_BYTES=0   # partBytes from the tool result
+   split -b "$PART_BYTES" "$T/src.zip" "$T/part."
+   n=$(wc -l < "$T/urls")
+   [ "$(ls "$T"/part.* | wc -l)" -eq "$n" ] || { echo "part count differs from URL count" >&2; exit 1; }
+   i=1
+   while [ "$i" -le "$n" ]; do
+     curl -sS --fail -o /dev/null -X PUT \
+       --upload-file "$(ls "$T"/part.* | sed -n "${i}p")" "$(sed -n "${i}p" "$T/urls")"
+     i=$((i + 1))
+   done
+   rm -rf "$T"
+   ```
+
+   A failed split or PUT stops the script: don't call `start_discovery` with `source` then, and
+   delete `$T` yourself (the unused upload is discarded automatically). Delete it too if the user
+   aborts. The directory is removed only after every part uploaded.
+
+   Then call `start_discovery` `{ agentId, connectionId, probingConfirmed: true,
+   source: { key, uploadId, sharingConfirmed: true } }`. If the user declines the upload, call
+   `start_discovery` without `source`.
+   `probingConfirmed` and `sharingConfirmed` are true only after the user's explicit yes. Keep the
+   adapter running while discovery runs: it chats with the agent over Connect for hours.
+
+8. **Report back.** Don't poll discovery: hand over the link and let the user watch it, keeping the
+   adapter running meanwhile. Give the user the `agentId`, its stage and the link to the discovery run on the agent's
+   **Discovery** page in the app. Tell them the next steps: rate the outcomes, publish the library,
+   then evaluate with `run_starter_evaluation` or `run_evaluation`, which work once a discovery run
+   has succeeded. Say what you integrated: the integration
    check's items with their status, which items the user chose to skip and why, whether
-   `instrument` sends spans, and which tools they cover. After a run, always read two or three conversations with
+   `instrument` sends spans, and which tools they cover. If you ran an evaluation, read two or three conversations with
    `get_orange_conversation`. If none show tool calls, check the adapter log for whether the agent
    called a tool; if it did, check that its spans set the guide's attributes and are created inside
    `onMessage`, and tell the user the results lack tool context until that is fixed.
