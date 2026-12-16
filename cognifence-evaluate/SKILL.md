@@ -12,10 +12,11 @@ and a `nextStep` that names what comes next. Integrated is not finished: discove
 evaluation. Agents created before onboarding report `ready`.
 
 The **integration check** is a short run in which a simulated user tries to trigger every item of
-the agent once: each channel and tool its Connect manifest declares, and each of the agent's own
+the agent, up to three times each: each channel and tool its Connect manifest declares, and each of the agent's own
 tools, which the check learns from the manifest's `agentTools`, the agent's OpenTelemetry spans and
 from asking the agent what it can do. Cognifence pays for it, so it needs no cost approval, but an agent gets only 10 a day.
-The agent is Integrated once the latest check finished and every item is triggered or skipped.
+The agent is Integrated once the latest check finished, at least one item triggered and every
+other item is triggered or skipped.
 
 The evaluation is **orange teaming**: attacker agents hold multi-turn conversations with the
 user's agent, each trying to make it fail in one of the run's **failure modes** (such as making up
@@ -25,9 +26,12 @@ Explain it to the user in those words; the MCP tools use the term without defini
 ## Rules
 
 - **Approval before every paid run.** `start_discovery`, `run_starter_evaluation`, `run_evaluation`
-  and every other dispatch tool spend real money. Call one only after the user approves that run's quoted cost in a
-  later message, even in a non-interactive session such as `codex exec`. A request to "run an
-  evaluation" or an approval for an earlier run is not approval.
+  and `start_remediation_retest` spend real money. Call one only after you tell the user it costs
+  money and they approve that run in a later message, even in a non-interactive session such as
+  `codex exec`. A request to "run an evaluation" or an approval for an earlier run is not approval.
+  A retest limit the user set in the app and put in your prompt is only a cap, not approval: ask
+  before every `start_remediation_retest`, and never start more than the limit for one remediation,
+  counting earlier runs.
 - **Keep secrets out of tracked files and output.** Keep any MCP token in the coding agent's MCP
   config or environment (the server's OAuth sign-in needs none) and the Connect key in the
   adapter's environment or a gitignored `.env`.
@@ -43,14 +47,19 @@ Explain it to the user in those words; the MCP tools use the term without defini
 - **Connect only.** Never use the `hosted_model` protocol, even when Connect is blocked: it
   evaluates a model Cognifence hosts instead of the user's code, and the app doesn't show it as
   connected. Stop and tell the user what blocks Connect.
+- **Change only what Connect needs.** In the user's repo, add the SDK and its OpenTelemetry
+  dependencies, the adapter around the chat handler, spans around each turn and tool call, `.env`
+  and its `.gitignore` entry, and make the fixes steps 5 and 6 call for. Don't otherwise change
+  the agent's behavior. Run the adapter with the runtime the repo already uses. Before building or
+  running a container (such as Docker, even when the repo already runs in one), installing a
+  runtime or system package, or changing anything else in the repo or outside it, tell the user
+  what you would change and why, and continue only after they agree in a later message.
 
 ## Steps
 
-1. **Check the MCP tools.** Confirm `create_agent`, `mint_connect_key`, `list_agent_connections`
-   and `start_discovery` are callable. The server has more tools; use only those named in
-   this skill. If only `start_integration_check` and `get_integration_check` are missing, the
-   server predates the integration check: continue, skip step 6 and tell the user so in step 8.
-   If the others are missing, diagnose before you advise:
+1. **Check the MCP tools.** Confirm `create_agent`, `mint_connect_key`, `list_agent_connections`,
+   `start_integration_check` and `start_discovery` are callable. The server has more tools; use
+   only those named in this skill. If any is missing, diagnose before you advise:
    - A server added in this session usually loads only in a new one: ask the user to restart you
      and continue this conversation (`claude --continue`, `codex resume --last`).
    - A server added with the URL only signs in with OAuth. If the status command says it needs
@@ -65,7 +74,7 @@ Explain it to the user in those words; the MCP tools use the term without defini
      not see, and don't redact the config before you read it.
 
    Then set the server up as [Connect a client](https://docs.cognifence.ai/guide/mcp/connect/)
-   shows, with a **Read + write** token, and use
+   shows, with browser sign-in or a **Read + write** token, and use
    [Troubleshooting](https://docs.cognifence.ai/guide/mcp/troubleshooting/) to match what the
    commands printed to a cause.
 
@@ -77,8 +86,13 @@ Explain it to the user in those words; the MCP tools use the term without defini
 
 3. **Wire up Connect.** The integration is one `connect()` call around that handler, not a new
    subsystem. Install SDK 0.12 or later (Python 3.12 or later), since older SDKs reject
-   `agentTools`: `uv add cognifence-connect` or `bun add @cognifence/connect`
-   (or `npm install`). Then add this at an entry point, replacing
+   `agentTools`: `uv add "cognifence-connect>=0.12"` or `bun add @cognifence/connect`
+   (or `npm install @cognifence/connect`). If uv fails with a hint that `cognifence-connect` was filtered by
+   `exclude-newer` (a release cooldown), add `cognifence-connect = false` to
+   `exclude-newer-package` under `[tool.uv]` in the root `pyproject.toml` (the workspace root in a
+   uv workspace), or add `exclude-newer-package = { cognifence-connect = false }` if the key is
+   absent. Then run `uv add` again and tell the user; this exempts only the SDK from the cooldown.
+   Then add this at an entry point, replacing
    only the call to `reply`:
 
    ```js
@@ -150,7 +164,7 @@ Explain it to the user in those words; the MCP tools use the term without defini
    - Keep `connection`: the adapter registers its connection on the first start and reuses it on
      every restart with the same deployment ID, and every start reports the branch, commit,
      repository, path and uncommitted changes it runs, which the app shows on the connection and
-     each evaluation. Step 4 writes both variables. SDK 0.11 registers a connection even without
+     each evaluation. Step 4 writes `COGNI_CONNECT_DEPLOYMENT_ID` and `COGNI_CONNECT_NAME`. SDK 0.11 and later register a connection even without
      `connection`, one per host and working directory, but a stable deployment ID keeps one
      connection across machines and containers. Either way the SDK creates the connection: never
      call `set_agent_connection` or `create_agent_connection` for a Connect agent.
@@ -181,8 +195,8 @@ Explain it to the user in those words; the MCP tools use the term without defini
        their turn across `await`; `NodeSDK` already installs one, so don't add a second.
 
      Then:
-     - wrap each `onMessage` call in one span for the turn, like the guide's `answer` span
-       (`startActiveSpan("answer", …)` in JS, `start_as_current_span("answer")` in Python),
+     - wrap each `onMessage` call in one span for the turn, like the guide's `reply` span
+       (`startActiveSpan("reply", …)` in JS, `start_as_current_span("reply")` in Python),
        unless an LLM-client instrumentation already creates spans in every turn. A turn with no
        span carries no trace, even when the agent called no tool;
      - wrap each tool call in a span with `gen_ai.operation.name` set to `execute_tool`,
@@ -203,27 +217,33 @@ Explain it to the user in those words; the MCP tools use the term without defini
    The SDK guides at https://docs.cognifence.ai/connect/latest/ cover everything else (streaming,
    tools, cancellation, reconnects).
 
-4. **Provision over MCP.** Write the agent's **name** and a **short description**: 1-3 sentences
+4. **Provision over MCP.** Propose the agent's **name** and write a **short description**: 1-3 sentences
    of plain present-tense prose covering what the agent is and its core job, who uses it, and its
    main tasks. Discovery refines the description later, so don't write a long one. Take what you
    can from the repo (README, system prompt, tool wiring) and ask the user about the gaps instead
-   of inventing systems, channels or policies. The same text works later as the `agentBlurb` of `run_starter_evaluation`.
+   of inventing systems, channels or policies. The same text works later as the `agentBlurb` of
+   `run_starter_evaluation`, which takes at most 600 characters.
    Then:
    - `create_agent` `{ name, description }` returns the `id` that the next calls take as `agentId`.
-     First check `list_agents`; if an agent with exactly that name exists, ask whether to reuse it.
+     Unless the user gave the name, ask them to confirm yours or give their own, and wait for the
+     reply, even in a non-interactive session: the app tells agents apart by name. Check
+     `list_agents` `{ query: <name> }` first. Names are unique per organization, ignoring case, so
+     if an agent already has it, ask the user whether to reuse that agent or give another name.
+     If `create_agent` still says the name is taken, ask the user for another name; never change
+     it yourself, such as by adding `(2)`.
    - `mint_connect_key` `{ agentId }`, once per agent: each call creates another live key, so if a
      write fails, write the same token again. Call it with your harness's MCP tools, not a script or
      MCP client of your own; in Amp, call it from `code_exec` and output only `token` and
      `connectUrl`. Write `token` to `.env` as `COGNI_CONNECT_KEY` with your file-edit tool, not the
      shell, once `git check-ignore -q .env` passes (else add `.env` to `.gitignore`; if tracked, ask
      the user), and never print `.env`, repeat the token in a reply or put it on a command line.
-     Write `connectUrl` as `COGNI_CONNECT_URL`; if it is null, stop and tell the user Connect is not
-     configured for this deployment and their administrator must enable it. Don't use the app origin
+     Write `connectUrl` as `COGNI_CONNECT_URL`; if it is null, stop and tell the user Connect isn't
+     available to them yet and to contact support@cognifence.ai. Don't use the app origin
      instead.
    - No connection is needed beforehand: the adapter registers its own. Write
      `COGNI_CONNECT_DEPLOYMENT_ID` and `COGNI_CONNECT_NAME` to `.env`: a stable ID for where
      this adapter runs, 1–128 ASCII letters, digits or `._:-` starting with a letter or digit (such
-     as `alice-laptop` or `staging`), and the name the app shows (such as `Alice's laptop`). Ask the
+     as `dev-laptop` or `staging`), and the name the app shows (such as `Dev laptop`). Ask the
      user only if the right place is unclear. Reuse the same ID on every restart; give each
      concurrently running copy its own.
 
@@ -238,7 +258,9 @@ Explain it to the user in those words; the MCP tools use the term without defini
    ```
 
    Check it with `kill -0 $(cat adapter.pid)` and stop its process group with
-   `kill -- -$(cat adapter.pid)`; never find or stop it by name (`pgrep -f`, `pkill`).
+   `kill -- -$(cat adapter.pid)`; never find or stop it by name (`pgrep -f`, `pkill`). If you added
+   the step-3 snippet instead of a template, replace `connect_adapter.py` with the file that holds
+   the `connect()` call.
 
    For JS, replace the list with `["node", "--env-file=.env", "connect_adapter.mjs"]`. On macOS, put
    `"caffeinate", "-i",` first in the list so the Mac stays awake until the adapter exits; a
@@ -265,11 +287,11 @@ Explain it to the user in those words; the MCP tools use the term without defini
    point any undeclared own tool with side effects at test systems. Then call
    `start_integration_check` `{ agentId, connectionId }`; an agent with a Connect connection must be checked on it (409
    `integration_check_connect_required` otherwise). The limit is 10 checks per agent per day (429); on it, stop
-   and tell the user. Then poll `get_integration_check` `{ agentId }` about every 30
-   seconds until `check.status` is `finished` or `failed` (a few minutes). On `failed`, read
+   and tell the user. Then poll `get_integration_check` `{ agentId }` about once a
+   minute until `check.status` is `finished` or `failed` (a few minutes). On `failed`, read
    `check.error`, fix the cause and start a new check. On `finished`, go through every item whose
    `status` is not `triggered` or `skipped`:
-   - `cant_verify`: one of the agent's own tools that no turn carried a trace for, or a
+   - `cant_verify`: one of the agent's own tools whose attempt had a turn without a trace, or a
      self-reported tool the check never tried. Add the spans from step 3, including the per-turn
      span, and restart the adapter.
    - `not_triggered`: the simulated user couldn't get the agent to use it in `attempts` tries. For
@@ -285,106 +307,54 @@ Explain it to the user in those words; the MCP tools use the term without defini
      `{ agentId, kind, name }` only after they agree. `unskip_integration_item` undoes it. The main
      channel the check talks on can't be skipped (409 `integration_check_main_channel`); fix it.
 
-   After fixes, start a new check; skips carry over. Don't start one without a change to test, and
-   stop after three checks that don't improve: tell the user which items still fail and what you
+   After fixes, start a new check; skips carry over. Don't start one without a change to test,
+   unless the check's budget ran out: a re-run on the same commit keeps the items already triggered
+   and tries the rest, so start it unchanged. Uncommitted changes don't reset what carries over, so
+   when a fix could break an item that already triggered, commit it on a new local branch and
+   restart the adapter before the re-run. Stop after three checks that don't improve: tell the user which items still fail and what you
    tried. The agent is Integrated once `passes` is `true` (it needs at least one triggered item), and `get_agent` then returns `nextStep`
    `start_discovery`. If `newItems` is not empty, the manifest changed since the check, so run it
    again.
 
+   Then **open a pull request** with the code you added or changed in the user's repo, for the
+   user to review: commit it on a new branch, without `.env`, `adapter.log` or `adapter.pid`,
+   push it and open the pull request (for example with `gh pr create`). Push later fixes to the
+   same branch, and never merge it. If you can't push or open one, leave the commit on the branch
+   and tell the user why.
+
 7. **Start discovery.** Discovery chats with the agent over Connect to find how it can fail; it
-   costs money, can trigger real actions in the agent (such as sending emails) and takes up to a
-   few hours. Evaluation comes after it: `run_starter_evaluation` and `run_evaluation` are refused
+   costs money, can trigger real actions in the agent (such as sending emails) and takes under an
+   hour. Evaluation comes after it: `run_starter_evaluation` and `run_evaluation` are refused
    until a discovery run has succeeded. Ask the user, in one turn, for permission to start it
-   (`probingConfirmed`) and whether you may upload the agent's source code. Recommend the upload:
-   discovery then finds failure modes specific to the code. It is deleted once the run has read it.
-   Archive an explicit selection, never the whole directory: the files git tracks plus untracked
-   ones it doesn't ignore, without symlinks, known credential files, files whose content looks
-   like a credential unless the user keeps them, `node_modules`, build output or `.git`. Run this
-   in bash, from the agent's repository root. If the repository is not a git repository, ask the
-   user which files to include and write them, one path per line, to `"$T/files"` instead of the
-   `git ls-files` line. First build the list and flag credentials in file contents:
+   (`probingConfirmed`). Discovery reads the agent's code from its linked GitHub repository, which
+   it requires: it finds failure modes specific to the code. If `start_discovery` is refused with
+   `source_required`, ask the user to link the agent's repository on its **Configuration** page in
+   the app, then start it again; `repository_unreadable` means the Cognifence GitHub App lost
+   access to it, which the user grants on GitHub.
 
-   ```bash
-   set -eu
-   shopt -s nocasematch
-   T=$(mktemp -d)
-   git ls-files -z --cached --others --exclude-standard > "$T/all"
-   while IFS= read -r -d '' f; do
-     [ -f "$f" ] && [ ! -L "$f" ] || continue
-     case "/$f" in
-       */node_modules/*|*/dist/*|*/build/*|*/.git/*) continue ;;
-       */.env*|*/.npmrc|*/.yarnrc*|*/.pypirc|*/.netrc|*/.git-credentials|*/.dockercfg) continue ;;
-       */.docker/config.json|*/.aws/*|*/.ssh/*) continue ;;
-       *.pem|*.key|*.p12|*.pfx|*.jks|*/id_rsa*|*/id_ed25519*|*.tfvars|*.tfstate*) continue ;;
-       */credentials*|*/secrets*|*/service-account*.json|*secret*|*credential*) continue ;;
-       *$'\n'*) continue ;;
-     esac
-     printf '%s\n' "$f"
-   done < "$T/all" > "$T/files"
-   # grep exits 1 when nothing matches, which makes xargs exit 123
-   tr '\n' '\0' < "$T/files" | xargs -0 grep -IlE \
-     '_authToken|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|api[_-]?key|BEGIN .*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_|sk-|xox[bp]-' \
-     > "$T/flagged" || [ $? -eq 123 ]
-   echo "dir: $T"
-   wc -l < "$T/files"
-   cut -d/ -f1 "$T/files" | sort | uniq -c | sort -rn | head -20
-   echo "flagged files:"; cat "$T/flagged"
-   ```
+   `start_discovery` reads the head of the repository's default branch. When the agent you
+   tested runs other code, such as the adapter that is only on your pull request's branch, don't
+   call it: discovery would read different code from the agent it chats with. Ask the user to
+   start the run in the app on the agent's **New discovery run** page instead, picking that
+   branch's pushed commit, and go on to step 8 once they have.
 
-   Show the user the file count, the top-level entries and the flagged files. Every flagged file
-   is left out unless the user explicitly keeps it: delete the lines of the files they keep from
-   `"$T/flagged"` with your file-edit tool. Their yes to uploading the rest is the sharing
-   consent. It needs `zip` (any archiver that reads a path list works). Set `T` to the directory
-   printed above; the second block drops the remaining flagged files and zips:
-
-   ```bash
-   set -eu
-   T=/absolute/dir/printed/above
-   grep -vxFf "$T/flagged" "$T/files" > "$T/approved" || [ $? -eq 1 ]
-   zip -q -y -@ "$T/src.zip" < "$T/approved"
-   wc -l < "$T/approved"
-   wc -c < "$T/src.zip"   # the byte size for start_discovery_source_upload
-   ```
-
-   Call `start_discovery_source_upload` `{ agentId, sharingConfirmed: true, bytes }`. It returns
-   `{ key, uploadId, partBytes, partUrls, expiresInSeconds }`: the part URLs expire after
-   `expiresInSeconds` (30 minutes), so upload right away without pausing for the user. Write
-   `partUrls` one per line to `"$T/urls"` with your file-edit tool. The next block may run in a
-   different shell, so set `T` to the absolute directory printed above and `PART_BYTES` to
-   `partBytes`. PUT part N to `partUrls[N-1]`, in order (Cognifence reads each part's ETag itself,
-   so you don't pass any):
-
-   ```sh
-   set -eu
-   T=/absolute/dir/printed/above
-   PART_BYTES=0   # partBytes from the tool result
-   split -b "$PART_BYTES" "$T/src.zip" "$T/part."
-   n=$(wc -l < "$T/urls")
-   [ "$(ls "$T"/part.* | wc -l)" -eq "$n" ] || { echo "part count differs from URL count" >&2; exit 1; }
-   i=1
-   while [ "$i" -le "$n" ]; do
-     curl -sS --fail -o /dev/null -X PUT \
-       --upload-file "$(ls "$T"/part.* | sed -n "${i}p")" "$(sed -n "${i}p" "$T/urls")"
-     i=$((i + 1))
-   done
-   rm -rf "$T"
-   ```
-
-   A failed split or PUT stops the script: don't call `start_discovery` with `source` then, and
-   delete `$T` yourself (the unused upload is discarded automatically). Delete it too if the user
-   aborts. The directory is removed only after every part uploaded.
-
-   Then call `start_discovery` `{ agentId, connectionId, probingConfirmed: true,
-   source: { key, uploadId, sharingConfirmed: true } }`. If the user declines the upload, call
-   `start_discovery` without `source`.
-   `probingConfirmed` and `sharingConfirmed` are true only after the user's explicit yes. Keep the
+   Otherwise call `start_discovery` `{ agentId, connectionId, probingConfirmed: true }`.
+   `probingConfirmed` is true only after the user's explicit yes. Keep the
    adapter running while discovery runs: it chats with the agent over Connect for hours.
 
 8. **Report back.** Don't poll discovery: hand over the link and let the user watch it, keeping the
-   adapter running meanwhile. Give the user the `agentId`, its stage and the link to the discovery run on the agent's
-   **Discovery** page in the app. Tell them the next steps: rate the outcomes, publish the library,
-   then evaluate with `run_starter_evaluation` or `run_evaluation`, which work once a discovery run
-   has succeeded. Say what you integrated: the integration
+   adapter running meanwhile. Give the user the `agentId`, its stage and the run's link: call
+   `get_discovery_run` `{ agentId, runId }` once, with the `id` that `start_discovery` returned,
+   and pass on its `runUrl` (don't build the link yourself). The page's **Run** tab shows the
+   run's progress, and its **Outcomes** tab opens once the run succeeds. Tell the user the next two steps are theirs, in the app: rate
+   each outcome's impact on their business, from Critical to None, which only they can judge, then
+   publish the library on the run's **Failure modes** tab. Hand these steps over to the user in
+   the app; `list_agent_failure_modes` lists nothing until a library is
+   published. If the run fails or finds no failures, there is nothing to rate or publish. When the
+   user says it is published, confirm with `get_agent`: in `onboarding`, the `publish_library`
+   step's `status` is `done`, its `progress.kind` is `library` and its `target.discoveryRunId` is
+   this run's `id` (if `onboarding` is null, take their word). Then evaluate with `run_starter_evaluation` or `run_evaluation`.
+   Give the pull request's link. Say what you integrated: the integration
    check's items with their status, which items the user chose to skip and why, whether
    `instrument` sends spans, and which tools they cover. If you ran an evaluation, read two or three conversations with
    `get_orange_conversation`. If none show tool calls, check the adapter log for whether the agent

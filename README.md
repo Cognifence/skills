@@ -7,7 +7,7 @@
 
 [Agent Skills](https://agentskills.io) that teach your coding agent (Claude Code, Codex, Amp,
 Cursor, GitHub Copilot, Gemini CLI, OpenCode, …) to connect your agent to the Cognifence
-evaluation platform and run evaluations. Each skill is a folder with a `SKILL.md` procedure your
+evaluation platform and get it ready for evaluation. Each skill is a folder with a `SKILL.md` procedure your
 coding agent follows, plus the references it reads when a step needs them.
 
 [Documentation](https://docs.cognifence.ai/skills/) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
@@ -36,21 +36,20 @@ with `npx skills update -g` or remove it with `npx skills remove -g cognifence-e
 ## Quick start
 
 1. Install the `cognifence-evaluate` skill as above.
-2. Create an MCP token in the Cognifence app under **Settings → Tokens → MCP clients**, with
-   **Read + write** capability, and add the Cognifence MCP server to your coding agent. In Claude
-   Code, from your agent's repository:
+2. Add the Cognifence MCP server to your coding agent. In Claude Code, from your agent's
+   repository:
 
    ```sh
-   claude mcp add --transport http cogni <origin>/mcp --header "Authorization: Bearer <YOUR_TOKEN>"
+   claude mcp add --transport http cognifence https://app.cognifence.ai/mcp
    ```
 
-   Replace `<origin>` with the Cognifence app origin you sign in to. For Codex, Amp, other
-   clients, or a `.mcp.json` your team can share, see
+   Start a new session, run `/mcp`, choose `cognifence` and authenticate, then choose **Connect**
+   in your browser. For Codex, Amp, other clients, or a token for CI, see
    [Connect a client](https://docs.cognifence.ai/guide/mcp/connect/).
 3. In your agent's repository, ask your coding agent:
 
    ```text
-   Connect my chatbot to Cognifence and run an evaluation.
+   Connect my chatbot to Cognifence and start discovery.
    ```
 
 ## Skills
@@ -78,7 +77,7 @@ calls.
 3. Installs the Connect SDK and adds a single `connect()` call that forwards each chat turn
    to that function. For a hardened long-running process, it copies a fuller
    [adapter template](cognifence-evaluate/references/adapter-templates/) instead.
-4. Writes a full description of your agent from your repository, asks you to fill the gaps,
+4. Drafts a short description of your agent from your repository, asks you to fill the gaps,
    and creates the agent and a Connect key over MCP; the adapter registers the agent's Connect
    connection itself when it connects. It sends your agent's OpenTelemetry spans over the Connect
    socket, through the tracer provider you already use, so Cognifence can verify its tool calls.

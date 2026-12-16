@@ -80,7 +80,7 @@ async def main() -> None:
         try:
             ended.result()
         except SupersededError as exc:
-            # A newer adapter took over this key; don't restart this one.
+            # A newer adapter took over this deployment ID; don't restart this one.
             print(f"[connect] {exc}", file=sys.stderr)
             sys.exit(0)
         except ConnectError as exc:

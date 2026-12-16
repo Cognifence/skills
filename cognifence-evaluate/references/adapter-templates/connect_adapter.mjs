@@ -65,7 +65,7 @@ try {
   await agent.done; // resolves on close(); rejects on a terminal error
 } catch (err) {
   if (err instanceof SupersededError) {
-    // A newer adapter took over this key; don't restart this one.
+    // A newer adapter took over this deployment ID; don't restart this one.
     console.error(`[connect] ${err.message}`);
     process.exit(0);
   }
