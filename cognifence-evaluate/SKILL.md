@@ -14,23 +14,23 @@ evaluation. Agents created before onboarding report `ready`.
 The **integration check** is a short run in which a simulated user tries to trigger every item of
 the agent, up to three times each: each channel and tool its Connect manifest declares, and each of the agent's own
 tools, which the check learns from the manifest's `agentTools`, the agent's OpenTelemetry spans and
-from asking the agent what it can do. Cognifence pays for it, so it needs no cost approval, but an agent gets only 10 a day.
+from asking the agent what it can do. Cognifence pays for it, so it needs no cost approval, but an agent gets only 100 a day.
 The agent is Integrated once the latest check finished, at least one item triggered and every
 other item is triggered or skipped.
 
-The evaluation is **orange teaming**: attacker agents hold multi-turn conversations with the
+The evaluation is **orange teaming**: attacker agents run multi-turn simulations with the
 user's agent, each trying to make it fail in one of the run's **failure modes** (such as making up
-facts or acting outside its scope), and a judge scores every conversation against those modes.
+facts or acting outside its scope), and a judge scores every simulation against those modes.
 Explain it to the user in those words; the MCP tools use the term without defining it.
 
 ## Rules
 
 - **Approval before every paid run.** `start_discovery`, `run_starter_evaluation`, `run_evaluation`
-  and `start_remediation_retest` spend real money. Call one only after you tell the user it costs
+  and `start_fix_retest` spend real money. Call one only after you tell the user it costs
   money and they approve that run in a later message, even in a non-interactive session such as
   `codex exec`. A request to "run an evaluation" or an approval for an earlier run is not approval.
   A retest limit the user set in the app and put in your prompt is only a cap, not approval: ask
-  before every `start_remediation_retest`, and never start more than the limit for one remediation,
+  before every `start_fix_retest`, and never start more than the limit for one fix,
   counting earlier runs.
 - **Keep secrets out of tracked files and output.** Keep any MCP token in the coding agent's MCP
   config or environment (the server's OAuth sign-in needs none) and the Connect key in the
@@ -210,7 +210,29 @@ Explain it to the user in those words; the MCP tools use the term without defini
        [TypeScript](https://docs.cognifence.ai/connect/latest/typescript/#opentelemetry) guide
        lists;
      - create the spans inside `onMessage` or code it calls, in the process that runs `connect()`:
-       spans from another process don't reach the socket.
+       spans from another process don't reach the socket on their own. When a tool runs in another
+       service, such as a microservice or a worker, wrap the agent's call to it in an
+       `execute_tool` span in the adapter's process. Then ask the user whether the agent should
+       also expose an OpenTelemetry endpoint that collects that service's own traces, naming the
+       tools it would cover. Only if they agree, use Connect SDK 0.14 or later; if 0.14 isn't
+       available yet, tell the user and keep the `execute_tool` wrapper span only. Pass
+       `connect()` a receiver with the host the service reaches and a token from the gitignored
+       `.env`: `telemetry_receiver=TelemetryReceiver(host=..., token=...)` (Python) or
+       `telemetryReceiver: { host, token }` (JS). Keep its port on a private network or behind
+       TLS. The agent then listens at `http://<agent-host>:4319/v1/traces` (`agent.telemetry_url`,
+       `agent.telemetryUrl`). Only in the deployment the user evaluates, set that service's
+       `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to that URL,
+       `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`,
+       `OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer%20<token>` and
+       `OTEL_BSP_SCHEDULE_DELAY=200`. The protocol variable only changes exporters that configure
+       themselves from the environment; if the service builds its exporter in code, it must use
+       the OTLP/HTTP exporter, not the gRPC one. Check that the agent's call to the service
+       carries the turn's `traceparent` header. An HTTP or gRPC client with OpenTelemetry
+       instrumentation sends it once a propagator is registered: `NodeSDK` registers one; with
+       `BasicTracerProvider` and `trace.setGlobalTracerProvider`, also call
+       `propagation.setGlobalPropagator(new W3CTraceContextPropagator())` (`propagation` from
+       `@opentelemetry/api`, `W3CTraceContextPropagator` from `@opentelemetry/core`). Otherwise
+       pass the message context's `traceparent`.
    - Only when the user wants a hardened long-running process (clean shutdown, exit codes), copy
      `references/adapter-templates/connect_adapter.mjs` or `connect_adapter.py` instead.
 
@@ -286,7 +308,7 @@ Explain it to the user in those words; the MCP tools use the term without defini
    be skipped right away; any other own tool only once a check lists it, so before the first check
    point any undeclared own tool with side effects at test systems. Then call
    `start_integration_check` `{ agentId, connectionId }`; an agent with a Connect connection must be checked on it (409
-   `integration_check_connect_required` otherwise). The limit is 10 checks per agent per day (429); on it, stop
+   `integration_check_connect_required` otherwise). The limit is 100 checks per agent per day (429); on it, stop
    and tell the user. Then poll `get_integration_check` `{ agentId }` about once a
    minute until `check.status` is `finished` or `failed` (a few minutes). On `failed`, read
    `check.error`, fix the cause and start a new check. On `finished`, go through every item whose
@@ -325,29 +347,29 @@ Explain it to the user in those words; the MCP tools use the term without defini
 7. **Start discovery.** Discovery chats with the agent over Connect to find how it can fail; it
    costs money, can trigger real actions in the agent (such as sending emails) and takes under an
    hour. Evaluation comes after it: `run_starter_evaluation` and `run_evaluation` are refused
-   until a discovery run has succeeded. Ask the user, in one turn, for permission to start it
-   (`probingConfirmed`). Discovery reads the agent's code from its linked GitHub repository, which
-   it requires: it finds failure modes specific to the code. If `start_discovery` is refused with
-   `source_required`, ask the user to link the agent's repository on its **Configuration** page in
-   the app, then start it again; `repository_unreadable` means the Cognifence GitHub App lost
-   access to it, which the user grants on GitHub.
+   until a discovery run has succeeded. Ask the user, in one turn, for permission to start it,
+   and start it only after their explicit yes. Discovery reads the agent's code from its linked
+   GitHub repository: it finds failure modes specific to the code. If `start_discovery` is refused
+   with `source_required`, ask the user to link the agent's repository on its **Configuration** page in
+   the app, then start it again; only if the user won't share the code, start it with
+   `withoutCode: true` instead, which finds fewer failure modes. `repository_unreadable` means the
+   Cognifence GitHub App lost access to it, which the user grants on GitHub.
 
-   `start_discovery` reads the head of the repository's default branch. When the agent you
-   tested runs other code, such as the adapter that is only on your pull request's branch, don't
-   call it: discovery would read different code from the agent it chats with. Ask the user to
-   start the run in the app on the agent's **New discovery run** page instead, picking that
-   branch's pushed commit, and go on to step 8 once they have.
+   `start_discovery` reads the commit the agent's connection reports running, when that commit is
+   on GitHub; otherwise it reads the head of the agent's main branch, which is different code from
+   the agent it chats with. So push the code the agent runs, such as the adapter on your pull
+   request's branch, before you call it. `get_discovery_run` returns `codeCommitSha`, the commit it
+   read, and `connectionCommitSha`, the one the agent reported; tell the user when they differ.
 
-   Otherwise call `start_discovery` `{ agentId, connectionId, probingConfirmed: true }`.
-   `probingConfirmed` is true only after the user's explicit yes. Keep the
-   adapter running while discovery runs: it chats with the agent over Connect for hours.
+   With the user's yes, call `start_discovery` `{ agentId, connectionId }`. Keep the adapter
+   running while discovery runs: it chats with the agent over Connect for up to an hour.
 
 8. **Report back.** Don't poll discovery: hand over the link and let the user watch it, keeping the
    adapter running meanwhile. Give the user the `agentId`, its stage and the run's link: call
    `get_discovery_run` `{ agentId, runId }` once, with the `id` that `start_discovery` returned,
    and pass on its `runUrl` (don't build the link yourself). The page's **Run** tab shows the
-   run's progress, and its **Outcomes** tab opens once the run succeeds. Tell the user the next two steps are theirs, in the app: rate
-   each outcome's impact on their business, from Critical to None, which only they can judge, then
+   run's progress, and its **Harms** tab opens once the run succeeds. Tell the user the next two steps are theirs, in the app: rate
+   each harm's severity for their business, from Critical to None, which only they can judge, then
    publish the library on the run's **Failure modes** tab. Hand these steps over to the user in
    the app; `list_agent_failure_modes` lists nothing until a library is
    published. If the run fails or finds no failures, there is nothing to rate or publish. When the
@@ -356,7 +378,7 @@ Explain it to the user in those words; the MCP tools use the term without defini
    this run's `id` (if `onboarding` is null, take their word). Then evaluate with `run_starter_evaluation` or `run_evaluation`.
    Give the pull request's link. Say what you integrated: the integration
    check's items with their status, which items the user chose to skip and why, whether
-   `instrument` sends spans, and which tools they cover. If you ran an evaluation, read two or three conversations with
-   `get_orange_conversation`. If none show tool calls, check the adapter log for whether the agent
+   `instrument` sends spans, and which tools they cover. If you ran an evaluation, read two or three simulations with
+   `get_orange_simulation`. If none show tool calls, check the adapter log for whether the agent
    called a tool; if it did, check that its spans set the guide's attributes and are created inside
-   `onMessage`, and tell the user the results lack tool context until that is fixed.
+   `onMessage` (or sent to the telemetry receiver), and tell the user the results lack tool context until that is fixed.

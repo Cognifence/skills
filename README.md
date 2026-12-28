@@ -81,12 +81,14 @@ calls.
    and creates the agent and a Connect key over MCP; the adapter registers the agent's Connect
    connection itself when it connects. It sends your agent's OpenTelemetry spans over the Connect
    socket, through the tracer provider you already use, so Cognifence can verify its tool calls.
+   If you agree, it also turns on the agent's optional telemetry receiver, so tools that run in
+   your other services can send their spans to the agent.
 5. Starts the adapter and tests the connection with one real message.
 6. Runs the integration check, in which a simulated user tries every channel and tool of your
    agent, fixes what it couldn't trigger and runs it again until every item is triggered or
    skipped. It asks you before skipping any item.
-7. Asks you before starting discovery, because it costs money, and whether it may upload your
-   agent's source code to improve it.
+7. Asks you before starting discovery, because it costs money. Discovery reads your agent's code from
+   its linked GitHub repository, or runs without the code if you won't share it.
 8. Gives you the agent ID, what the integration check found and the link to the discovery run.
 
 </details>
