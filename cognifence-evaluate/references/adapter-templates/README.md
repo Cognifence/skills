@@ -11,7 +11,7 @@ Both declare the same fixed manifest (one duplex channel named `chat`, no tools)
 from the environment, register that connection with the code version they run, and handle the
 SDK's terminal states: exit 0 on `SupersededError`, non-zero on a real refusal. A commented-out
 `main: false` line is there for a local checkout; leave it out for a deployed build. They need
-Connect SDK 0.10 or later, or 0.12 or later once you declare `agentTools` / `agent_tools`.
+Connect SDK 0.17 or later.
 
 ## Wire up the handler
 
